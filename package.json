@@ -5,7 +5,6 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "build": "npm rebuild sqlite3 --build-from-source",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -13,7 +12,6 @@
   "license": "ISC",
   "dependencies": {
     "dotenv": "^17.4.2",
-    "sqlite3": "^6.0.1",
     "telegraf": "^4.16.3"
   }
 }

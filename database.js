@@ -1,149 +1,134 @@
-const sqlite3 = require('sqlite3').verbose();
+const fs = require('fs').promises;
 const path = require('path');
 require('dotenv').config();
 
-const dbPath = path.resolve(__dirname, process.env.DATABASE_PATH || 'database.sqlite');
-const db = new sqlite3.Database(dbPath);
+// JSON baza fayli manzili
+const dbPath = path.resolve(__dirname, process.env.DATABASE_PATH || 'database.json');
 
-// Promisify database methods for ease of use
-function run(sql, params = []) {
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, function (err) {
-      if (err) reject(err);
-      else resolve(this);
-    });
-  });
+let dbData = {
+  users: {},
+  movies: {},
+  channels: {},
+  downloads: []
+};
+
+// Bazani faylga yozish
+async function saveToFile() {
+  try {
+    await fs.writeFile(dbPath, JSON.stringify(dbData, null, 2), 'utf8');
+  } catch (err) {
+    console.error('JSON database yozishda xatolik:', err);
+  }
 }
 
-function get(sql, params = []) {
-  return new Promise((resolve, reject) => {
-    db.get(sql, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row);
-    });
-  });
+// Bazani fayldan o'qish
+async function loadFromFile() {
+  try {
+    const data = await fs.readFile(dbPath, 'utf8');
+    dbData = JSON.parse(data);
+  } catch (err) {
+    // Fayl mavjud bo'lmasa, yangi struktura bilan fayl yaratiladi
+    await saveToFile();
+  }
 }
 
-function all(sql, params = []) {
-  return new Promise((resolve, reject) => {
-    db.all(sql, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve(rows);
-    });
-  });
-}
-
-// Initialize tables
+// Baza jadvallarini yuklash
 async function initDatabase() {
-  await run(`
-    CREATE TABLE IF NOT EXISTS users (
-      telegram_id INTEGER PRIMARY KEY,
-      username TEXT,
-      first_name TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-
-  await run(`
-    CREATE TABLE IF NOT EXISTS movies (
-      code TEXT PRIMARY KEY,
-      title TEXT,
-      quality TEXT,
-      file_id TEXT,
-      file_type TEXT DEFAULT 'video',
-      views INTEGER DEFAULT 0,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-
-  await run(`
-    CREATE TABLE IF NOT EXISTS channels (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      telegram_id TEXT UNIQUE,
-      username TEXT,
-      invite_link TEXT,
-      title TEXT
-    )
-  `);
-
-  await run(`
-    CREATE TABLE IF NOT EXISTS downloads (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      telegram_id INTEGER,
-      movie_code TEXT,
-      downloaded_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  console.log('Database initialized successfully.');
+  await loadFromFile();
+  console.log('JSON Database initialized successfully.');
 }
 
-// User methods
+// User funksiyalari
 async function saveUser(telegramId, username, firstName) {
-  return run(
-    `INSERT OR REPLACE INTO users (telegram_id, username, first_name) VALUES (?, ?, ?)`,
-    [telegramId, username, firstName]
-  );
+  dbData.users[telegramId] = {
+    telegram_id: Number(telegramId),
+    username,
+    first_name: firstName,
+    created_at: new Date().toISOString()
+  };
+  await saveToFile();
 }
 
 async function getAllUsers() {
-  return all(`SELECT telegram_id FROM users`);
+  return Object.values(dbData.users);
 }
 
 async function getUsersCount() {
-  const row = await get(`SELECT COUNT(*) as count FROM users`);
-  return row ? row.count : 0;
+  return Object.keys(dbData.users).length;
 }
 
-// Movie methods
+// Movie funksiyalari
 async function addMovie(code, title, quality, fileId, fileType = 'video') {
-  return run(
-    `INSERT OR REPLACE INTO movies (code, title, quality, file_id, file_type, views) VALUES (?, ?, ?, ?, ?, COALESCE((SELECT views FROM movies WHERE code = ?), 0))`,
-    [code, title, quality, fileId, fileType, code]
-  );
+  const existing = dbData.movies[code] || {};
+  dbData.movies[code] = {
+    code,
+    title,
+    quality,
+    file_id: fileId,
+    file_type: fileType,
+    views: existing.views || 0,
+    created_at: existing.created_at || new Date().toISOString()
+  };
+  await saveToFile();
 }
 
 async function getMovie(code) {
-  return get(`SELECT * FROM movies WHERE code = ?`, [code]);
+  return dbData.movies[code] || null;
 }
 
 async function incrementMovieViews(code) {
-  return run(`UPDATE movies SET views = views + 1 WHERE code = ?`, [code]);
+  if (dbData.movies[code]) {
+    dbData.movies[code].views = (dbData.movies[code].views || 0) + 1;
+    await saveToFile();
+  }
 }
 
 async function deleteMovie(code) {
-  return run(`DELETE FROM movies WHERE code = ?`, [code]);
+  if (dbData.movies[code]) {
+    delete dbData.movies[code];
+    await saveToFile();
+  }
 }
 
 async function getMoviesCount() {
-  const row = await get(`SELECT COUNT(*) as count FROM movies`);
-  return row ? row.count : 0;
+  return Object.keys(dbData.movies).length;
 }
 
-// Channel methods
+// Channel funksiyalari
 async function addChannel(telegramId, username, inviteLink, title) {
-  return run(
-    `INSERT OR REPLACE INTO channels (telegram_id, username, invite_link, title) VALUES (?, ?, ?, ?)`,
-    [telegramId, username, inviteLink, title]
-  );
+  dbData.channels[telegramId] = {
+    telegram_id: telegramId,
+    username,
+    invite_link: inviteLink,
+    title
+  };
+  await saveToFile();
 }
 
 async function deleteChannel(telegramId) {
-  return run(`DELETE FROM channels WHERE telegram_id = ?`, [telegramId]);
+  if (dbData.channels[telegramId]) {
+    delete dbData.channels[telegramId];
+    await saveToFile();
+  }
 }
 
 async function getChannels() {
-  return all(`SELECT * FROM channels`);
+  return Object.values(dbData.channels);
 }
 
-// Download stats methods
+// Yuklashlar statistikasi
 async function logDownload(telegramId, movieCode) {
-  await run(`INSERT INTO downloads (telegram_id, movie_code) VALUES (?, ?)`, [telegramId, movieCode]);
+  dbData.downloads.push({
+    telegram_id: Number(telegramId),
+    movie_code: movieCode,
+    downloaded_at: new Date().toISOString()
+  });
   await incrementMovieViews(movieCode);
+  await saveToFile();
 }
 
 async function getDownloadsCount() {
-  const row = await get(`SELECT COUNT(*) as count FROM downloads`);
-  return row ? row.count : 0;
+  return dbData.downloads.length;
 }
 
 async function getStats() {
